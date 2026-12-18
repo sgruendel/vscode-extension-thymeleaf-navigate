@@ -66,6 +66,6 @@
         "@vscode/test-electron": "^3.1.0",
         "eslint": "^10.16.0",
         "eslint-config-strongloop": "^2.1.0",
-        "typescript": "^6.0.3"
+        "typescript": "^7.1.2"
     }
 }
