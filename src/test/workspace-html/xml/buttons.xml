@@ -1,0 +1,3 @@
+<root xmlns:th="http://www.thymeleaf.org">
+    <button th:fragment="submit"/>
+</root>

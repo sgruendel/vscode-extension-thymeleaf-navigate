@@ -25,6 +25,7 @@
                 },
                 "thymeleaf-navigate.fragmentsPath": {
                     "type": "string",
+                    "scope": "resource",
                     "default": "src/main/resources/templates",
                     "description": "Path to search for Thymeleaf fragments"
                 }
@@ -32,12 +33,15 @@
         }
     },
     "scripts": {
-        "vscode:prepublish": "npm run compile",
+        "vscode:prepublish": "npm run clean && npm run compile",
+        "package": "vsce package --no-dependencies",
+        "clean": "node -e \"require('node:fs').rmSync('out', { recursive: true, force: true })\"",
         "compile": "tsc -p ./",
         "watch": "tsc -watch -p ./",
         "pretest": "npm run compile && npm run lint",
         "lint": "eslint src --ext .ts",
-        "test": "vscode-test"
+        "test:parser": "npm run compile && node --test out/test/parser.test.js",
+        "test": "node --test out/test/parser.test.js && vscode-test"
     },
     "repository": {
         "type": "git",
@@ -54,18 +58,25 @@
         "url": "https://github.com/sgruendel/vscode-extension-thymeleaf-navigate/issues"
     },
     "homepage": "https://github.com/sgruendel/vscode-extension-thymeleaf-navigate#readme",
+    "overrides": {
+        "@vscode/test-cli": {
+            "mocha": "$mocha"
+        }
+    },
     "devDependencies": {
         "@eslint/eslintrc": "^3.3.7",
         "@eslint/js": "^10.0.1",
         "@types/mocha": "^10.0.10",
         "@types/node": "^26.6.12",
-        "@types/vscode": "^1.150.0",
+        "@types/vscode": "1.85.0",
         "@typescript-eslint/eslint-plugin": "^8.76.0",
         "@typescript-eslint/parser": "^8.76.0",
         "@vscode/test-cli": "^0.0.16",
         "@vscode/test-electron": "^4.0.0",
+        "@vscode/vsce": "4.1.1",
         "eslint": "^10.17.0",
         "eslint-config-strongloop": "^2.1.0",
+        "mocha": "^11.7.5",
         "typescript": "^6.0.3"
     }
 }

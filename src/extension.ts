@@ -1,59 +1,29 @@
 import * as vscode from 'vscode';
-import { ThymeleafFragmentLinkProvider } from './provider';
+import { language, section } from './configuration';
+import { registerDiagnostics } from './diagnostics';
+import { ThymeleafProvider } from './provider';
 
-const TH_NAVIGATE = 'thymeleaf-navigate';
-
-// export for testing
-export let thFragmentLinkProvider: ThymeleafFragmentLinkProvider | null = null;
-let thFragmentLinkProviderSubscription: vscode.Disposable | null = null;
-
-export function getThymeleafLanguage(): string {
-    const config = vscode.workspace.getConfiguration(TH_NAVIGATE);
-    return config.get<string>('language', 'html');
-}
-
-export function getThymeleafFragmentsPath(): string {
-    const config = vscode.workspace.getConfiguration(TH_NAVIGATE);
-    return config.get<string>('fragmentsPath', 'src/main/resources/templates');
+function registerProviders() {
+    const selector = { scheme: 'file', language: language() };
+    const provider = new ThymeleafProvider();
+    return vscode.Disposable.from(
+        vscode.languages.registerDocumentLinkProvider(selector, provider),
+        vscode.languages.registerDefinitionProvider(selector, provider),
+        vscode.languages.registerCompletionItemProvider(selector, provider, ':', ' '),
+        vscode.languages.registerReferenceProvider(selector, provider),
+        registerDiagnostics(selector),
+    );
 }
 
 export function activate(context: vscode.ExtensionContext) {
-    console.log('ThymeleafFragmentLinkProvider activate()');
-    registerLinkProvider(context);
-
+    let providers = registerProviders();
     context.subscriptions.push(
-        vscode.workspace.onDidChangeTextDocument((event) => {
-            thFragmentLinkProvider?.handleDocumentChange(event);
-        }),
-        vscode.workspace.onDidChangeConfiguration((event) => {
-            if (event.affectsConfiguration(TH_NAVIGATE)) {
-                registerLinkProvider(context);
+        vscode.workspace.onDidChangeConfiguration(event => {
+            if (event.affectsConfiguration(section)) {
+                providers.dispose();
+                providers = registerProviders();
             }
         }),
+        new vscode.Disposable(() => providers.dispose()),
     );
-}
-
-export function deactivate() {
-    console.log('ThymeleafFragmentLinkProvider deactivate()');
-    disposeSubscriptionAndProvider();
-}
-
-function disposeSubscriptionAndProvider() {
-    if (thFragmentLinkProviderSubscription) {
-        thFragmentLinkProviderSubscription.dispose();
-    }
-    if (thFragmentLinkProvider) {
-        thFragmentLinkProvider.dispose();
-    }
-}
-
-function registerLinkProvider(context: vscode.ExtensionContext) {
-    disposeSubscriptionAndProvider();
-
-    thFragmentLinkProvider = new ThymeleafFragmentLinkProvider();
-    thFragmentLinkProviderSubscription = vscode.languages.registerDocumentLinkProvider(
-        { scheme: 'file', language: getThymeleafLanguage() },
-        thFragmentLinkProvider,
-    );
-    context.subscriptions.push(thFragmentLinkProviderSubscription);
 }

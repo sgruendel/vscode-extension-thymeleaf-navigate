@@ -1,243 +1,157 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { getThymeleafFragmentsPath, getThymeleafLanguage } from './extension';
+import { targetUri } from './configuration';
+import { completionAt, Identifier } from './parser';
+import { parseDocument, range, readTemplate } from './templates';
 
-// export for testing
-export class ThymeleafDocumentLink extends vscode.DocumentLink {
-    templatePath: string;
-    fragmentName: string;
-
-    constructor(range: vscode.Range, templatePath: string, fragmentName: string) {
-        super(range);
-        this.templatePath = templatePath;
-        this.fragmentName = fragmentName;
+class FragmentLink extends vscode.DocumentLink {
+    constructor(selection: vscode.Range, readonly uri: vscode.Uri, readonly name: string) {
+        super(selection);
     }
 }
 
-export class ThymeleafFragmentLinkProvider implements vscode.DocumentLinkProvider {
-    // RegExp defining a Thymeleaf fragment e.g. <div th:fragment="card-skeleton">
-    static thymeleafFragmentRegex: RegExp = /th:fragment *= *" *([\w-]+) *(\(.*\))? *"/g;
+async function definition(uri: vscode.Uri, name: string) {
+    const template = await readTemplate(uri);
+    const id = template?.definitions.find(d => d.name === name);
+    return id && template?.location(id);
+}
 
-    // RegExp defining a Thymeleaf link e.g. <div th:replace="~{fragments/skeletons :: card-skeleton}" />
-    static thymeleafLinkRegex: RegExp = /th:(replace|insert) *= *" *~{ *([\w-/]+)? *(:: *([\w-]+)|} *")/g;
+function at(id: Identifier | undefined, offset: number) {
+    return id && id.start <= offset && offset <= id.end;
+}
 
-    // Map of links to all Thymeleaf fragments in a document, key is documents fs path
-    private _thLinks = new Map<string, vscode.DocumentLink[]>();
-
-    // Map of Uris (including line number) for all all Thymeleaf fragments known so far, key is documents fs path + '::' + fragment name
-    private _thUris = new Map<string, vscode.Uri>();
-
-    // Set of fs paths of all documents marked as changed before (re-)parsing
-    private _changedDocuments = new Set<string>();
-
-    constructor() {
-        console.info('ThymeleafFragmentLinkProvider constructor()');
-    }
-
-    dispose() {
-        console.info('disposing ThymeleafFragmentLinkProvider');
-        this._thLinks.clear();
-        this._thUris.clear();
-        this._changedDocuments.clear();
-    }
-
-    provideDocumentLinks(
-        document: vscode.TextDocument,
-        token: vscode.CancellationToken,
-    ): (vscode.DocumentLink | ThymeleafDocumentLink)[] | undefined {
-        if (document.languageId !== getThymeleafLanguage()) {
-            console.log('unsupported language ' + document.languageId);
-            return [];
-        } else if (this._changedDocuments.has(document.uri.fsPath)) {
-            console.log('changed since last time, reparsing: ' + document.uri.fsPath);
-            // no need to clear _thLinks, will be overwritten below
-            this.clearThUrisFor(document.uri.fsPath);
-            this._changedDocuments.delete(document.uri.fsPath);
-        } else {
-            const cachedLinks = this._thLinks.get(document.uri.fsPath);
-            if (cachedLinks) {
-                // document already parsed and cached
-                console.log('already parsed: ' + document.uri.fsPath);
-                return cachedLinks;
-            } else {
-                console.log('initial parsing: ' + document.uri.fsPath);
+export class ThymeleafProvider implements vscode.DocumentLinkProvider, vscode.DefinitionProvider,
+    vscode.CompletionItemProvider, vscode.ReferenceProvider {
+    provideDocumentLinks(doc: vscode.TextDocument, token: vscode.CancellationToken) {
+        const links: vscode.DocumentLink[] = [];
+        const { definitions, references } = parseDocument(doc);
+        for (const { template, fragment } of references) {
+            if (token.isCancellationRequested) {
+                return [];
+            }
+            const uri = targetUri(doc.uri, template?.name);
+            if (!uri) {
+                continue;
+            }
+            if (template) {
+                const file = new vscode.DocumentLink(range(doc, template), uri);
+                file.tooltip = template.name + path.extname(doc.uri.path);
+                links.push(file);
+            }
+            if (fragment) {
+                const selection = range(doc, fragment);
+                let link: vscode.DocumentLink;
+                if (template) {
+                    // Resolve on click. An edit in the target can move the definition
+                    // without changing the source document or its link ranges.
+                    link = new FragmentLink(selection, uri, fragment.name);
+                } else {
+                    const local = definitions.find(d => d.name === fragment.name);
+                    if (!local) {
+                        continue;
+                    }
+                    const line = doc.positionAt(local.start).line + 1;
+                    link = new vscode.DocumentLink(selection, uri.with({ fragment: String(line) }));
+                }
+                link.tooltip = 'Thymeleaf Fragment "' + fragment.name + '" [' + path.basename(uri.path) + ']';
+                links.push(link);
             }
         }
-
-        const thFragmentsPath = getThymeleafFragmentsPath();
-        const parsedPath = path.parse(document.uri.fsPath);
-        let links = [];
-        const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
-        if (workspaceFolder) {
-            // first find all th:fragments created in this document
-            for (let i = 0; i < document.lineCount; i++) {
-                const line = document.lineAt(i);
-                const matches = line.text.matchAll(ThymeleafFragmentLinkProvider.thymeleafFragmentRegex);
-
-                try {
-                    for (const match of matches) {
-                        if (match.index !== undefined) {
-                            const fragmentName = match[1];
-                            console.log(
-                                parsedPath.base + ':' + i + ': match fragment definition "' + fragmentName + '"',
-                            );
-
-                            // set line number as string as fragment, so VSCode will directly go to that line
-                            const uri = document.uri.with({
-                                fragment: (line.lineNumber + 1).toString(),
-                            });
-
-                            this._thUris.set(document.uri.fsPath + '::' + fragmentName, uri);
-                        }
-                    }
-                } catch (err) {
-                    console.error('error in ' + document.uri + ':' + i, err);
-                }
-            }
-
-            // now create links for all Thymeleaf references in this document
-            for (let i = 0; i < document.lineCount; i++) {
-                const line = document.lineAt(i);
-                const matches = line.text.matchAll(ThymeleafFragmentLinkProvider.thymeleafLinkRegex);
-
-                try {
-                    for (const match of matches) {
-                        if (match.index !== undefined) {
-                            // match[2] is undefined e.g. "~{::fragmentname}" or 'this' => normalize templatename to 'this'
-                            // match[2] is defined e.g. "~{dir/templatename::fragmentname}" => normalize templatename to templatename.ext
-                            const templateName = match[2] && match[2] !== 'this' ? match[2] + parsedPath.ext : 'this';
-                            // match[4] is undefined e.g. "~{dir/templatename}" => no fragmentName
-                            const fragmentName = match[4];
-                            console.log(
-                                parsedPath.base +
-                                    ':' +
-                                    i +
-                                    ': match fragment link "' +
-                                    fragmentName +
-                                    '" in ' +
-                                    templateName,
-                            );
-
-                            let fragmentNameIndex, fragmentNameRange;
-                            if (fragmentName) {
-                                fragmentNameIndex = getFragmentNameIndex(match, fragmentName);
-                                fragmentNameRange = new vscode.Range(
-                                    i,
-                                    fragmentNameIndex,
-                                    i,
-                                    fragmentNameIndex + fragmentName.length,
-                                );
-                            }
-
-                            if (templateName === 'this') {
-                                // referencing current file, this should exist
-                                const thUri = this._thUris.get(document.uri.fsPath + '::' + fragmentName);
-                                if (thUri && fragmentNameRange) {
-                                    const link = new vscode.DocumentLink(fragmentNameRange, thUri);
-                                    link.tooltip = getThFragmentTooltip(fragmentName, parsedPath.base);
-                                    links.push(link);
-                                } else {
-                                    // could be a typo or is not defined yet
-                                    console.error('local fragment not found: "' + fragmentName + '"');
-                                }
-                            } else {
-                                // referencing other file, this could already exist or not
-                                const templatePath = path.join(
-                                    workspaceFolder.uri.fsPath,
-                                    thFragmentsPath,
-                                    templateName,
-                                );
-
-                                // first create a link to the file defining the fragment
-                                const templateNameIndex = getTemplateNameIndex(match, match[2]);
-                                const templateNameRange = new vscode.Range(
-                                    i,
-                                    templateNameIndex,
-                                    i,
-                                    templateNameIndex + match[2].length,
-                                );
-                                let link = new vscode.DocumentLink(templateNameRange, vscode.Uri.file(templatePath));
-                                link.tooltip = templateName;
-                                links.push(link);
-
-                                // then create a link to the the fragment within the file, if selector exists
-                                if (fragmentNameRange) {
-                                    const thUri = this._thUris.get(templatePath + '::' + fragmentName);
-                                    if (thUri) {
-                                        link = new vscode.DocumentLink(fragmentNameRange, thUri);
-                                    } else {
-                                        // we have not parsed that file yet, create link that will be resolved in resolveDocumentLink()
-                                        link = new ThymeleafDocumentLink(fragmentNameRange, templatePath, fragmentName);
-                                    }
-                                    link.tooltip = getThFragmentTooltip(fragmentName, path.parse(templateName).base);
-                                    links.push(link);
-                                }
-                            }
-                        }
-                    }
-                } catch (err) {
-                    console.error('error in ' + document.uri + ':' + i, err);
-                }
-            }
-            this._thLinks.set(document.uri.fsPath, links);
-        }
-
         return links;
     }
 
-    resolveDocumentLink(link: vscode.DocumentLink, token: vscode.CancellationToken): vscode.DocumentLink {
-        if (link instanceof ThymeleafDocumentLink) {
-            const thLink = link as ThymeleafDocumentLink;
-            const thUri = this._thUris.get(thLink.templatePath + '::' + thLink.fragmentName);
-            if (thUri) {
-                // we can fully resolve it now
-                console.log('now resolving: ' + thLink.templatePath);
-                return new vscode.DocumentLink(thLink.range, thUri);
+    async resolveDocumentLink(link: vscode.DocumentLink, token: vscode.CancellationToken) {
+        if (!(link instanceof FragmentLink)) {
+            return link;
+        }
+        const location = await definition(link.uri, link.name);
+        if (token.isCancellationRequested) {
+            return undefined;
+        }
+        const uri = location ? link.uri.with({ fragment: String(location.range.start.line + 1) }) : link.uri;
+        const resolved = new vscode.DocumentLink(link.range, uri);
+        resolved.tooltip = link.tooltip;
+        return resolved;
+    }
+
+    async provideDefinition(doc: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken) {
+        const offset = doc.offsetAt(position);
+        for (const { template, fragment } of parseDocument(doc).references) {
+            if (!at(template, offset) && !at(fragment, offset)) {
+                continue;
             }
-            console.log('not resolved yet: ' + thLink.templatePath + '::' + thLink.fragmentName);
-            // we can't resolve it yet with a line number, just return link to file, it will be properly parsed on loading
-            return new vscode.DocumentLink(thLink.range, vscode.Uri.file(thLink.templatePath));
-        }
-        return link;
-    }
-
-    handleDocumentChange(event: vscode.TextDocumentChangeEvent) {
-        if (event.document.languageId === getThymeleafLanguage()) {
-            console.log('marking document as changed: ' + event.document.uri.fsPath);
-            this._changedDocuments.add(event.document.uri.fsPath);
+            const uri = targetUri(doc.uri, template?.name);
+            if (!uri) {
+                return;
+            }
+            if (fragment && at(fragment, offset)) {
+                const location = await definition(uri, fragment.name);
+                return token.isCancellationRequested ? undefined : location;
+            }
+            return new vscode.Location(uri, new vscode.Position(0, 0));
         }
     }
 
-    clearThUrisFor(documentFsPath: string) {
-        const uriKeysToDelete = [];
-        for (const key of this._thUris.keys()) {
-            if (key.startsWith(documentFsPath + '::')) {
-                uriKeysToDelete.push(key);
+    async provideCompletionItems(doc: vscode.TextDocument, position: vscode.Position, token: vscode.CancellationToken) {
+        const context = completionAt(doc.getText(new vscode.Range(new vscode.Position(0, 0), position)));
+        if (!context) {
+            return;
+        }
+        const uri = targetUri(doc.uri, context.template);
+        const template = uri && await readTemplate(uri);
+        if (!template || token.isCancellationRequested) {
+            return;
+        }
+        const suffix = doc.lineAt(position).text.slice(position.character).match(/^[\w-]*/)![0];
+        const replacement = new vscode.Range(doc.positionAt(context.start), position.translate(0, suffix.length));
+        return template.definitions.map(({ name }) => {
+            const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Reference);
+            item.range = replacement;
+            item.detail = path.basename(uri.path);
+            return item;
+        });
+    }
+
+    async provideReferences(doc: vscode.TextDocument, position: vscode.Position,
+        context: vscode.ReferenceContext, token: vscode.CancellationToken) {
+        const offset = doc.offsetAt(position);
+        const parsed = parseDocument(doc);
+        const ref = parsed.references.find(r => at(r.fragment, offset));
+        const name = ref?.fragment?.name ?? parsed.definitions.find(d => at(d, offset))?.name;
+        const target = targetUri(doc.uri, ref?.template?.name);
+        if (!target || !name) {
+            return;
+        }
+
+        const results: vscode.Location[] = [];
+        const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
+        const extension = path.extname(doc.uri.path);
+        const files = folder && extension ? await vscode.workspace.findFiles(
+            new vscode.RelativePattern(folder, '**/*' + extension), undefined, undefined, token,
+        ) : [];
+        const candidates = new Map(files.map(uri => [uri.toString(), uri]));
+        candidates.set(doc.uri.toString(), doc.uri);
+        candidates.set(target.toString(), target);
+        for (const uri of candidates.values()) {
+            if (token.isCancellationRequested) {
+                return;
+            }
+            const file = await readTemplate(uri);
+            if (!file) {
+                continue;
+            }
+            if (context.includeDeclaration && uri.toString() === target.toString()) {
+                const id = file.definitions.find(d => d.name === name);
+                if (id) {
+                    results.push(file.location(id));
+                }
+            }
+            for (const { template, fragment } of file.references) {
+                if (fragment?.name === name && targetUri(uri, template?.name)?.toString() === target.toString()) {
+                    results.push(file.location(fragment));
+                }
             }
         }
-        for (const key of uriKeysToDelete) {
-            this._thUris.delete(key);
-        }
-        console.log('deleted uris for changed document: ' + uriKeysToDelete.length);
+        return results;
     }
-}
-
-function getThFragmentTooltip(fragmentName: string, fragmentFile: string): string {
-    return 'Thymeleaf Fragment "' + fragmentName + '" [' + fragmentFile + ']';
-}
-
-function getTemplateNameIndex(match: RegExpMatchArray, templateName: string): number {
-    let index = 0;
-    if (match.index) {
-        index = match.index;
-    }
-    return index + match[0].indexOf(templateName, match[0].indexOf('{'));
-}
-
-function getFragmentNameIndex(match: RegExpMatchArray, fragmentName: string): number {
-    let index = 0;
-    if (match.index) {
-        index = match.index;
-    }
-    return index + match[0].indexOf(fragmentName, match[0].indexOf('::'));
 }

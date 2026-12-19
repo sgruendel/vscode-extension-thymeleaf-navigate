@@ -1,0 +1,3 @@
+<root xmlns:th="http://www.thymeleaf.org">
+    <item th:replace="~{buttons :: submit}"/>
+</root>

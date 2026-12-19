@@ -1,0 +1,6 @@
+<div th:fragment="extern1"></div>
+<div th:replace="~{:: extern1}"></div>
+<div data-th-insert='~{:: nonexistent}'></div>
+<div th:insert="~{fragments/file :: nonexistent}"></div>
+<div th:replace="~{missing :: extern1}"></div>
+<div th:insert="~{fragments/file :: #ignored}"></div>

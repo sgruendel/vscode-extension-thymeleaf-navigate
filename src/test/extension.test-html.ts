@@ -1,229 +1,65 @@
 import * as assert from 'assert';
-import { after, suite, test } from 'mocha';
-import * as path from 'path';
-
-// You can import and use all API from the 'vscode' module
-// as well as import your extension to test it
+import { suite, suiteSetup, test } from 'mocha';
 import * as vscode from 'vscode';
-import * as thExt from '../extension';
-import { ThymeleafDocumentLink } from '../provider';
+import { language, targetUri } from '../configuration';
+import { ThymeleafProvider } from '../provider';
 
-class MockCancellationToken implements vscode.CancellationToken {
-    isCancellationRequested: boolean = false;
+suite('HTML document links', () => {
+    const folder = vscode.workspace.workspaceFolders![0].uri;
+    const templates = vscode.Uri.joinPath(folder, 'src/main/resources/templates');
+    const target = vscode.Uri.joinPath(templates, 'fragments/file.html');
+    const provider = new ThymeleafProvider();
+    const token = new vscode.CancellationTokenSource().token;
+    let doc: vscode.TextDocument;
 
-    onCancellationRequested: vscode.Event<any> = new vscode.EventEmitter<any>().event;
-}
-
-suite('Extension Test Suite', () => {
-    vscode.window.showInformationMessage('Start all tests.');
-
-    after(() => {
-        vscode.window.showInformationMessage('All tests done!');
+    suiteSetup(async () => {
+        await vscode.extensions.getExtension('sgruendel.thymeleaf-navigate')!.activate();
+        doc = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(templates, 'file1.html'));
     });
 
-    test('extension getThymeleafLanguage()', () => {
-        assert.strictEqual(thExt.getThymeleafLanguage(), 'html', 'should default to html');
+    test('default language and fragments path', () => {
+        assert.strictEqual(language(), 'html');
+        assert.strictEqual(doc.languageId, 'html');
+        assert.strictEqual(targetUri(doc.uri, 'fragments/file')?.toString(), target.toString());
     });
 
-    test('extension getThymeleafFragmentsPath()', () => {
-        assert.strictEqual(
-            thExt.getThymeleafFragmentsPath(),
-            'src/main/resources/templates',
-            'should default to src/main/resources/templates',
-        );
+    test('insert and replace select only the template name, including file-only links', () => {
+        const links = provider.provideDocumentLinks(doc, token);
+        assert.strictEqual(links.length, 14);
+        for (const index of [0, 1, 6, 8, 10, 12]) {
+            const link = links[index];
+            assert.strictEqual(doc.getText(link.range), 'fragments/file');
+            assert.strictEqual(link.target?.toString(), target.toString());
+            assert.strictEqual(link.tooltip, 'fragments/file.html');
+        }
     });
 
-    test('provider HTML provideDocumentLinks() / resolveDocumentLink()', async () => {
-        let files = await vscode.workspace.findFiles('**/file1.html');
-        assert.equal(files.length, 1);
-        console.log('file.fsPath:' + files[0].fsPath);
+    test('both local and this selectors point directly to the definition', () => {
+        for (const link of provider.provideDocumentLinks(doc, token).slice(2, 6)) {
+            assert.strictEqual(doc.getText(link.range), 'local');
+            assert.strictEqual(link.target?.toString(), doc.uri.with({ fragment: '6' }).toString());
+            assert.strictEqual(link.tooltip, 'Thymeleaf Fragment "local" [file1.html]');
+        }
+    });
 
-        const doc = await vscode.workspace.openTextDocument(files[0]);
-        assert.equal(doc.languageId, 'html');
+    test('external links preserve tooltips and resolve the exact target including multiline calls', async () => {
+        const links = provider.provideDocumentLinks(doc, token);
+        for (const index of [7, 9, 11, 13]) {
+            const link = links[index];
+            const name = index === 7 || index === 11 ? 'extern1' : 'extern2';
+            const fragment = name === 'extern1' ? '2' : '3';
+            assert.strictEqual(doc.getText(link.range), name);
+            assert.strictEqual(link.tooltip, 'Thymeleaf Fragment "' + name + '" [file.html]');
+            const resolved = await provider.resolveDocumentLink(link, token);
+            assert.strictEqual(resolved?.target?.toString(), target.with({ fragment }).toString());
+            assert.strictEqual(resolved?.tooltip, link.tooltip);
+        }
+    });
 
-        const thFragmentLinkProvider = thExt.thFragmentLinkProvider;
-        assert.ok(thFragmentLinkProvider);
-        const cancellationToken = new MockCancellationToken();
-
-        const thLinks = thFragmentLinkProvider.provideDocumentLinks(doc, cancellationToken);
-        console.log('thLinks:', thLinks);
-        assert.ok(thLinks);
-        assert.equal(thLinks.length, 14);
-
-        // ==============================
-        // <div th:replace="~{fragments/file}">
-        // ==============================
-        assert.equal(getFileName(thLinks[0].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[0].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[0] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[0] as vscode.DocumentLink, cancellationToken),
-            thLinks[0],
-        );
-
-        // ==============================
-        // <div th:insert="~{fragments/file}">
-        // ==============================
-        assert.equal(getFileName(thLinks[1].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[1].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[1] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[1] as vscode.DocumentLink, cancellationToken),
-            thLinks[1],
-        );
-
-        // ==============================
-        // <div th:replace="~{:: local}">
-        // ==============================
-        assert.equal(getFileName(thLinks[2].target?.fsPath), 'file1.html');
-        assert.equal(thLinks[2].target?.fragment, '6');
-        assert.equal(thLinks[2].tooltip, 'Thymeleaf Fragment "local" [file1.html]');
-        // local links are resolved directly
-        assert.ok(thLinks[2] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[2] as vscode.DocumentLink, cancellationToken),
-            thLinks[2],
-        );
-
-        // ==============================
-        // <div th:insert="~{:: local}">
-        // ==============================
-        assert.equal(getFileName(thLinks[3].target?.fsPath), 'file1.html');
-        assert.equal(thLinks[3].target?.fragment, '6');
-        assert.equal(thLinks[3].tooltip, 'Thymeleaf Fragment "local" [file1.html]');
-        // local links are resolved directly
-        assert.ok(thLinks[3] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[3] as vscode.DocumentLink, cancellationToken),
-            thLinks[3],
-        );
-
-        // ==============================
-        // <div th:replace="~{this :: local}">
-        // ==============================
-        assert.equal(getFileName(thLinks[4].target?.fsPath), 'file1.html');
-        assert.equal(thLinks[4].target?.fragment, '6');
-        assert.equal(thLinks[4].tooltip, 'Thymeleaf Fragment "local" [file1.html]');
-        // local links are resolved directly
-        assert.ok(thLinks[4] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[4] as vscode.DocumentLink, cancellationToken),
-            thLinks[4],
-        );
-
-        // ==============================
-        // <div th:insert="~{this :: local}">
-        // ==============================
-        assert.equal(getFileName(thLinks[5].target?.fsPath), 'file1.html');
-        assert.equal(thLinks[5].target?.fragment, '6');
-        assert.equal(thLinks[5].tooltip, 'Thymeleaf Fragment "local" [file1.html]');
-        // local links are resolved directly
-        assert.ok(thLinks[5] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[5] as vscode.DocumentLink, cancellationToken),
-            thLinks[5],
-        );
-
-        // ==============================
-        // <div th:replace="~{fragments/file :: extern1}">
-        // ==============================
-        assert.equal(getFileName(thLinks[6].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[6].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[6] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[6] as vscode.DocumentLink, cancellationToken),
-            thLinks[6],
-        );
-
-        assert.ok(thLinks[7] instanceof ThymeleafDocumentLink);
-        let thLink = thLinks[7] as ThymeleafDocumentLink;
-        assert.equal(getFileName(thLink.templatePath), 'fragments/file.html');
-        assert.equal(thLink.fragmentName, 'extern1');
-        assert.equal(thLink.tooltip, 'Thymeleaf Fragment "extern1" [file.html]');
-        // external links are resolved later
-        assert.ok(thFragmentLinkProvider.resolveDocumentLink(thLink, cancellationToken) instanceof vscode.DocumentLink);
-
-        // ==============================
-        // <div th:insert="~{fragments/file :: extern2}">
-        // ==============================
-        assert.equal(getFileName(thLinks[8].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[8].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[8] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[8] as vscode.DocumentLink, cancellationToken),
-            thLinks[8],
-        );
-
-        assert.ok(thLinks[9] instanceof ThymeleafDocumentLink);
-        thLink = thLinks[9] as ThymeleafDocumentLink;
-        assert.equal(getFileName(thLink.templatePath), 'fragments/file.html');
-        assert.equal(thLink.fragmentName, 'extern2');
-        assert.equal(thLink.tooltip, 'Thymeleaf Fragment "extern2" [file.html]');
-        // external links are resolved later
-        assert.ok(thFragmentLinkProvider.resolveDocumentLink(thLink, cancellationToken) instanceof vscode.DocumentLink);
-
-        // ==============================
-        // th:replace="~{fragments/file :: extern1(
-        // ==============================
-        assert.equal(getFileName(thLinks[10].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[10].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[10] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[10] as vscode.DocumentLink, cancellationToken),
-            thLinks[10],
-        );
-
-        assert.ok(thLinks[11] instanceof ThymeleafDocumentLink);
-        thLink = thLinks[11] as ThymeleafDocumentLink;
-        assert.equal(getFileName(thLink.templatePath), 'fragments/file.html');
-        assert.equal(thLink.fragmentName, 'extern1');
-        assert.equal(thLink.tooltip, 'Thymeleaf Fragment "extern1" [file.html]');
-        // external links are resolved later
-        assert.ok(thFragmentLinkProvider.resolveDocumentLink(thLink, cancellationToken) instanceof vscode.DocumentLink);
-
-        // ==============================
-        // th:insert="~{fragments/file :: extern2(
-        // ==============================
-        assert.equal(getFileName(thLinks[12].target?.fsPath), 'fragments/file.html');
-        assert.equal(thLinks[12].tooltip, 'fragments/file.html');
-        // file links are resolved directly
-        assert.ok(thLinks[12] instanceof vscode.DocumentLink);
-        assert.equal(
-            thFragmentLinkProvider.resolveDocumentLink(thLinks[12] as vscode.DocumentLink, cancellationToken),
-            thLinks[12],
-        );
-
-        assert.ok(thLinks[13] instanceof ThymeleafDocumentLink);
-        thLink = thLinks[13] as ThymeleafDocumentLink;
-        assert.equal(getFileName(thLink.templatePath), 'fragments/file.html');
-        assert.equal(thLink.fragmentName, 'extern2');
-        assert.equal(thLink.tooltip, 'Thymeleaf Fragment "extern2" [file.html]');
-        // external links are resolved later
-        assert.ok(thFragmentLinkProvider.resolveDocumentLink(thLink, cancellationToken) instanceof vscode.DocumentLink);
-
-        console.log('thflp', thFragmentLinkProvider);
+    test('cancellation stops link generation', () => {
+        const source = new vscode.CancellationTokenSource();
+        source.cancel();
+        assert.deepStrictEqual(provider.provideDocumentLinks(doc, source.token), []);
+        source.dispose();
     });
 });
-
-function getFileName(fsPath: string | undefined): string | undefined {
-    if (!fsPath) {
-        return fsPath;
-    }
-    const normalizedPath = path.normalize(fsPath);
-    const templatesRoot = path.join('src', 'main', 'resources', 'templates') + path.sep;
-    const templatesRootIndex = normalizedPath.lastIndexOf(templatesRoot);
-
-    if (templatesRootIndex >= 0) {
-        return normalizedPath
-            .substring(templatesRootIndex + templatesRoot.length)
-            .split(path.sep)
-            .join('/');
-    }
-
-    return normalizedPath.split(path.sep).join('/');
-}

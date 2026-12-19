@@ -1,6 +1,13 @@
 .vscode/**
+.github/**
 .vscode-test/**
 src/**
+out/test/**
+.editorconfig
+.markdownlint.yaml
+.prettierrc.json
+eslint.config.mjs
+README-generated.md
 .gitignore
 .yarnrc
 vsc-extension-quickstart.md

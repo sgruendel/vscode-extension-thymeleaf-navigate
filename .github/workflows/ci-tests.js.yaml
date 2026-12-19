@@ -13,7 +13,15 @@ jobs:
         strategy:
             matrix:
                 os: [ubuntu-latest, windows-latest, macos-latest]
+                vscode: [stable]
+                include:
+                    - os: ubuntu-latest
+                      vscode: '1.85.0'
+                    - os: ubuntu-latest
+                      vscode: insiders
         runs-on: ${{ matrix.os }}
+        env:
+            VSCODE_TEST_VERSION: ${{ matrix.vscode }}
         steps:
             - name: Checkout
               uses: actions/checkout@v5
@@ -21,8 +29,11 @@ jobs:
               uses: actions/setup-node@v5
               with:
                   node-version: 24.x
-            - run: npm install
+                  cache: npm
+            - run: npm ci
             - if: runner.os == 'Linux'
               run: xvfb-run -a npm test
             - if: runner.os != 'Linux'
               run: npm test
+            - if: runner.os == 'Linux' && matrix.vscode == 'stable'
+              run: npm run package
