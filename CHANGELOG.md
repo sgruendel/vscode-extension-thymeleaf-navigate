@@ -4,6 +4,23 @@ All notable changes to the "thymeleaf-navigate" extension will be documented in 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [1.4.0] - 2026-12-19
+
+### Added
+
+- Press F12 to open a template or jump to a fragment definition. Use Shift+F12 to find references.
+- Complete fragment names after `::` with Ctrl+Space.
+- See warnings for missing templates and fragments in the editor and Problems panel.
+- Use `data-th-*` attributes, single quotes and multiline fragment expressions.
+- Navigate local fragments in standalone files and configure a templates path per workspace folder.
+
+### Fixed
+
+- Jump to the correct line on the first click, even when the target template has never been opened.
+- Follow moved definitions and refresh warnings after unsaved edits in another template.
+- Resolve templates relative to the source file's workspace folder in multi-root projects.
+- Recognize multiple fragment definitions on one line and ignore incomplete expressions and HTML comments.
+
 ## [1.3.1] - 2024-01-21
 
 ### Fixed
