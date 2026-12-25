@@ -61,7 +61,8 @@
     "overrides": {
         "@vscode/test-cli": {
             "mocha": "$mocha"
-        }
+        },
+        "serialize-javascript": "^7.1.6"
     },
     "devDependencies": {
         "@eslint/eslintrc": "^3.3.7",
