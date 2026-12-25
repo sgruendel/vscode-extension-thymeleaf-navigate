@@ -76,7 +76,7 @@
         "@vscode/vsce": "4.1.1",
         "eslint": "^10.17.0",
         "eslint-config-strongloop": "^2.1.0",
-        "mocha": "^11.7.5",
+        "mocha": "^11.8.2",
         "typescript": "^6.0.3"
     }
 }
